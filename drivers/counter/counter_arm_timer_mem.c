@@ -12,6 +12,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/irq.h>
 #include <zephyr/sys/device_mmio.h>
+#include <zephyr/sys/math_extras.h>
 #include <zephyr/sys/sys_io.h>
 
 LOG_MODULE_REGISTER(counter_arm_timer_mem, CONFIG_COUNTER_LOG_LEVEL);
@@ -70,6 +71,14 @@ static void arm_timer_mem_alarm_drop(struct arm_timer_mem_data *data)
 #endif
 	data->user_data = NULL;
 	data->alarm_active = false;
+}
+
+/* A sum past the counter's range clamps to it: a compare there never fires. */
+static uint64_t arm_timer_mem_cval_add(uint64_t a, uint64_t b)
+{
+	uint64_t sum;
+
+	return u64_add_overflow(a, b, &sum) ? UINT64_MAX : sum;
 }
 
 /* Hardware count minus this frame's zero. Valid while started is true. */
@@ -220,7 +229,9 @@ static void arm_timer_mem_arm_relative(const struct device *dev, uint64_t ticks)
 	if (ticks <= (uint64_t)INT32_MAX) {
 		arm_timer_mem_arm_tval(dev, (int32_t)ticks);
 	} else {
-		arm_timer_mem_arm_cval(dev, arm_timer_mem_frame_count(base) + ticks);
+		uint64_t now = arm_timer_mem_frame_count(base);
+
+		arm_timer_mem_arm_cval(dev, arm_timer_mem_cval_add(now, ticks));
 	}
 }
 
@@ -337,7 +348,8 @@ static int arm_timer_mem_set_alarm_64(const struct device *dev, uint8_t chan_id,
 	now64 = arm_timer_mem_frame_count(DEVICE_MMIO_NAMED_GET(dev, base));
 	late = alarm_cfg->ticks <= arm_timer_mem_frame_ticks(data, now64);
 	if (!late || ((flags & COUNTER_ALARM_CFG_EXPIRE_WHEN_LATE) != 0U)) {
-		arm_timer_mem_arm_cval(dev, alarm_cfg->ticks + data->start_offset);
+		arm_timer_mem_arm_cval(dev, arm_timer_mem_cval_add(alarm_cfg->ticks,
+								   data->start_offset));
 	} else {
 		arm_timer_mem_alarm_drop(data);
 	}
