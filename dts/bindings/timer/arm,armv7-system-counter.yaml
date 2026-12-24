@@ -1,0 +1,32 @@
+# Copyright (c) 2026 NUVACORE, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Arm Generic Timer memory-mapped system counter.
+
+  An input clock drives the system counter, and the counter's count feeds
+  every timer frame and every processing element timer of a system. The
+  counter often belongs to another agent. Describe it only in the image
+  that owns its control frame, CNTControlBase: that image turns its clock
+  on and starts the counter at boot. The read frame, CNTReadBase, is not
+  used.
+
+compatible: "arm,armv7-system-counter"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+    description: The counter control frame, CNTControlBase.
+
+  clocks:
+    description: |
+      Input clock of the system counter. A cell named clkid, if any, is
+      the clock controller's subsystem.
+
+  clock-frequency:
+    type: int
+    description: |
+      Count rate in Hz, for a counter with no clocks. Timer frames whose
+      CNTFRQ reads 0 take their rate from the counter.

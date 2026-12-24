@@ -1,0 +1,21 @@
+# Copyright (c) 2026 NUVACORE, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+config ARM_SYSTEM_COUNTER
+	bool "Arm memory-mapped system counter"
+	default y
+	depends on DT_HAS_ARM_ARMV7_SYSTEM_COUNTER_ENABLED
+	select CLOCK_CONTROL if $(dt_compat_any_has_prop,$(DT_COMPAT_ARM_ARMV7_SYSTEM_COUNTER),clocks)
+	help
+	  Turn on the Arm Generic Timer's memory-mapped system counter's input
+	  clock and start the counter at boot, so the timer frames that count it
+	  run before their drivers start.
+
+config ARM_SYSTEM_COUNTER_INIT_PRIORITY
+	int "Arm memory-mapped system counter init priority"
+	default 40
+	depends on ARM_SYSTEM_COUNTER
+	help
+	  Initialization priority at PRE_KERNEL_1: after the clock controllers,
+	  CLOCK_CONTROL_INIT_PRIORITY, and before the system timer, at
+	  PRE_KERNEL_2, reads the counter.

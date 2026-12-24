@@ -2,12 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 description: |
-  ARM memory-mapped system counter and its timer frames.
+  ARM memory-mapped timer frames of the system counter.
 
-  CNTCTLBase ("ctl") is the timer-control frame. CNTControlBase
-  ("control") is the counter-control frame, present when this image
-  can access it. CNTControlBase is usually Secure-only.
-  The count is read from a timer frame. CNTReadBase is omitted.
+  CNTCTLBase ("ctl") is the timer-control frame. The system counter,
+  CNTControlBase, is its own arm,armv7-system-counter node. The count is
+  read from a timer frame.
 
   Linux arm,armv7-timer-mem is CNTCTLBase alone, and its frames have
   no compatible. This compatible is the block, so each frame is its
@@ -25,13 +24,7 @@ properties:
   reg-names:
     required: true
     description: |
-      "ctl" is CNTCTLBase. "control" is CNTControlBase. Present only
-      when this image can access it; it is usually Secure-only.
-
-  clocks:
-    description: |
-      Clock that drives the system counter. The clock cell is named
-      clkid.
+      "ctl" is CNTCTLBase.
 
   ranges:
     required: true

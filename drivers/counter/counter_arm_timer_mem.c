@@ -15,10 +15,6 @@
 
 LOG_MODULE_REGISTER(counter_arm_timer_mem, CONFIG_COUNTER_LOG_LEVEL);
 
-/* CNTControlBase */
-#define CNTCR			0x000U
-#define CNTCR_EN		BIT(0)
-
 /* CNTCTLBase. CNTACR0 is frame 0; each following frame is 4 bytes on. */
 #define CNTACR0			0x040U
 #define CNTACR_RPCT		BIT(0)
@@ -39,12 +35,17 @@ LOG_MODULE_REGISTER(counter_arm_timer_mem, CONFIG_COUNTER_LOG_LEVEL);
 
 #define ARM_TIMER_MEM_MAX_VALUE	UINT32_MAX
 
+/* The system counter's rate, for frames whose CNTFRQ reads 0. */
+#define SYSCNT_NODE		DT_COMPAT_GET_ANY_STATUS_OKAY(arm_armv7_system_counter)
+#define SYSCNT_CLOCK_SUBSYS							\
+	COND_CODE_1(DT_PHA_HAS_CELL(SYSCNT_NODE, clocks, clkid),			\
+		    ((clock_control_subsys_t)DT_CLOCKS_CELL(SYSCNT_NODE, clkid)), (NULL))
+
 #define DEV_CFG(dev)		((const struct arm_timer_mem_config *)(dev)->config)
 #define DEV_DATA(dev)		((struct arm_timer_mem_data *)(dev)->data)
 
 struct arm_timer_mem_data {
 	DEVICE_MMIO_NAMED_RAM(base);
-	DEVICE_MMIO_NAMED_RAM(control);
 	DEVICE_MMIO_NAMED_RAM(ctl);
 	struct k_spinlock lock;
 	counter_alarm_callback_t callback;
@@ -63,12 +64,8 @@ struct arm_timer_mem_data {
 struct arm_timer_mem_config {
 	struct counter_config_info info;
 	DEVICE_MMIO_NAMED_ROM(base);
-	DEVICE_MMIO_NAMED_ROM(control);
 	DEVICE_MMIO_NAMED_ROM(ctl);
-	const struct device *clock_dev;
-	clock_control_subsys_t clock_subsys;
 	uint8_t frame;
-	bool has_control;
 	unsigned int irqn;
 	void (*irq_config)(void);
 };
@@ -150,7 +147,6 @@ static int arm_timer_mem_request_access(mm_reg_t ctl, uint8_t frame)
 
 static int arm_timer_mem_start(const struct device *dev)
 {
-	const struct arm_timer_mem_config *cfg = dev->config;
 	struct arm_timer_mem_data *data = dev->data;
 	k_spinlock_key_t key;
 
@@ -159,19 +155,6 @@ static int arm_timer_mem_start(const struct device *dev)
 	if (data->started) {
 		k_spin_unlock(&data->lock, key);
 		return 0;
-	}
-
-	/*
-	 * Without CNTControlBase, secure firmware owns the counter enable. Secure
-	 * firmware has already enabled the counter by now. An image with
-	 * access to CNTControlBase block sets CNTCR.EN here.
-	 */
-	if (cfg->has_control) {
-		mm_reg_t control = DEVICE_MMIO_NAMED_GET(dev, control);
-		uint32_t cntcr;
-
-		cntcr = arm_timer_mem_read(control, CNTCR);
-		arm_timer_mem_write(control, CNTCR, cntcr | CNTCR_EN);
 	}
 
 	data->start_offset = arm_timer_mem_read_cntpct(DEVICE_MMIO_NAMED_GET(dev, base));
@@ -196,10 +179,9 @@ static int arm_timer_mem_stop(const struct device *dev)
 	}
 
 	/*
-	 * CNTCR.EN enables the counter for every frame of this block.
-	 * Clearing it would stop the other frames. This frame stops by
-	 * disarming its compare. Its reported count stays at 0 until the
-	 * next start, which takes a new start_offset.
+	 * The system counter feeds every frame, so it keeps running. This
+	 * frame stops by disarming its compare. Its reported count stays at 0
+	 * until the next start, which takes a new start_offset.
 	 */
 	arm_timer_mem_disarm(base);
 	arm_timer_mem_alarm_drop(data);
@@ -525,27 +507,28 @@ static uint32_t arm_timer_mem_get_guard_period(const struct device *dev, uint32_
 
 static int arm_timer_mem_freq_store(const struct device *dev)
 {
-	const struct arm_timer_mem_config *cfg = dev->config;
 	struct arm_timer_mem_data *data = dev->data;
 	uint32_t rate;
 
 	/*
-	 * CNTFRQ is the frame's copy of the system counter frequency.
-	 * When it reads zero, the clock named by the block has the rate.
+	 * CNTFRQ is the frame's copy of the system counter frequency. When it
+	 * reads zero, the system counter's clock-frequency or clock has the rate.
 	 */
 	rate = arm_timer_mem_read(DEVICE_MMIO_NAMED_GET(dev, base), CNTFRQ);
 	if (rate == 0U) {
-		int err;
+		rate = DT_PROP_OR(SYSCNT_NODE, clock_frequency, 0);
+	}
 
-		if (cfg->clock_dev == NULL) {
-			return -EINVAL;
-		}
+#if DT_NODE_HAS_PROP(SYSCNT_NODE, clocks)
+	if (rate == 0U) {
+		int err = clock_control_get_rate(DEVICE_DT_GET(DT_CLOCKS_CTLR(SYSCNT_NODE)),
+						 SYSCNT_CLOCK_SUBSYS, &rate);
 
-		err = clock_control_get_rate(cfg->clock_dev, cfg->clock_subsys, &rate);
 		if (err != 0) {
 			return err;
 		}
 	}
+#endif
 
 	if (rate == 0U) {
 		return -EINVAL;
@@ -621,28 +604,7 @@ static int arm_timer_mem_init(const struct device *dev)
 	int err;
 
 	DEVICE_MMIO_NAMED_MAP(dev, base, K_MEM_CACHE_NONE);
-	if (cfg->has_control) {
-		DEVICE_MMIO_NAMED_MAP(dev, control, K_MEM_CACHE_NONE);
-	}
 	DEVICE_MMIO_NAMED_MAP(dev, ctl, K_MEM_CACHE_NONE);
-
-	/*
-	 * The clock may be shared with other devices. Leave it on if a
-	 * later step fails. A block with no clocks property takes its
-	 * rate from CNTFRQ.
-	 */
-	if (cfg->clock_dev != NULL) {
-		if (!device_is_ready(cfg->clock_dev)) {
-			LOG_ERR("Clock control device not ready");
-			return -ENODEV;
-		}
-
-		err = clock_control_on(cfg->clock_dev, cfg->clock_subsys);
-		if ((err < 0) && (err != -EALREADY)) {
-			LOG_ERR("Failed to enable clock");
-			return err;
-		}
-	}
 
 	err = arm_timer_mem_request_access(DEVICE_MMIO_NAMED_GET(dev, ctl), cfg->frame);
 	if (err != 0) {
@@ -702,19 +664,8 @@ static DEVICE_API(counter, arm_timer_mem_api) = {
 			.channels = 1U,						\
 		},								\
 		DEVICE_MMIO_NAMED_ROM_INIT(base, DT_DRV_INST(n)),		\
-		COND_CODE_1(DT_REG_HAS_NAME(DT_INST_PARENT(n), control),	\
-			(DEVICE_MMIO_NAMED_ROM_INIT_BY_NAME(control,		\
-							    DT_INST_PARENT(n)),),\
-			(.control = {0},))					\
 		DEVICE_MMIO_NAMED_ROM_INIT_BY_NAME(ctl, DT_INST_PARENT(n)),	\
-		COND_CODE_1(DT_NODE_HAS_PROP(DT_INST_PARENT(n), clocks),	\
-			(.clock_dev = DEVICE_DT_GET(DT_CLOCKS_CTLR(		\
-					     DT_INST_PARENT(n))),		\
-			 .clock_subsys = (clock_control_subsys_t)		\
-				DT_CLOCKS_CELL(DT_INST_PARENT(n), clkid),),	\
-			(.clock_dev = NULL,))					\
 		.frame = DT_INST_PROP(n, frame_number),				\
-		.has_control = DT_REG_HAS_NAME(DT_INST_PARENT(n), control),	\
 		.irqn = DT_INST_IRQN(n),					\
 		.irq_config = arm_timer_mem_irq_config_##n,			\
 	};									\
