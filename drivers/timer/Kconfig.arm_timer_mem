@@ -1,0 +1,14 @@
+# Copyright (c) 2026 NUVACORE, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+config ARM_TIMER_MEM_ATOMIC64
+	bool "Arm generic timer frames take single-copy-atomic 64-bit accesses"
+	default y if 64BIT
+	depends on DT_HAS_ARM_ARMV7_TIMER_MEM_FRAME_ENABLED
+	help
+	  Say y when the CPU and the interconnect make each sys_read64() and
+	  sys_write64() of a memory-mapped timer frame one single-copy-atomic
+	  access. The frame's 64-bit count and compare registers then take one
+	  access each. Otherwise they take two 32-bit accesses, and a count read
+	  takes three or more. Many 32-bit cores, including Armv8-M, split
+	  64-bit accesses in two.
