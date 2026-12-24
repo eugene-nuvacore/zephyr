@@ -8,30 +8,13 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/counter.h>
 #include <zephyr/drivers/clock_control.h>
+#include <zephyr/drivers/timer/arm_timer_mem.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/irq.h>
 #include <zephyr/sys/device_mmio.h>
 #include <zephyr/sys/sys_io.h>
 
 LOG_MODULE_REGISTER(counter_arm_timer_mem, CONFIG_COUNTER_LOG_LEVEL);
-
-/* CNTCTLBase. CNTACR0 is frame 0; each following frame is 4 bytes on. */
-#define CNTACR0			0x040U
-#define CNTACR_RPCT		BIT(0)
-#define CNTACR_RFRQ		BIT(2)
-#define CNTACR_RWPT		BIT(5)
-#define CNTACR_PHYS		(CNTACR_RPCT | CNTACR_RFRQ | CNTACR_RWPT)
-
-/* CNTBaseN physical timer */
-#define CNTPCT_LO		0x000U
-#define CNTPCT_HI		0x004U
-#define CNTFRQ			0x010U
-#define CNTP_CVAL_LO		0x020U
-#define CNTP_CVAL_HI		0x024U
-#define CNTP_CTL		0x02CU
-#define CNTP_CTL_ENABLE		BIT(0)
-#define CNTP_CTL_IMASK		BIT(1)
-#define CNTP_CTL_ISTATUS	BIT(2)
 
 #define ARM_TIMER_MEM_MAX_VALUE	UINT32_MAX
 
@@ -71,46 +54,9 @@ struct arm_timer_mem_config {
 	void (*irq_config)(void);
 };
 
-static uint32_t arm_timer_mem_read(mm_reg_t base, uint32_t off)
-{
-	return sys_read32(base + off);
-}
-
-static void arm_timer_mem_write(mm_reg_t base, uint32_t off, uint32_t val)
-{
-	sys_write32(val, base + off);
-}
-
-static uint64_t arm_timer_mem_read_cntpct(mm_reg_t base)
-{
-	uint32_t hi;
-	uint32_t lo;
-
-	do {
-		hi = arm_timer_mem_read(base, CNTPCT_HI);
-		lo = arm_timer_mem_read(base, CNTPCT_LO);
-	} while (hi != arm_timer_mem_read(base, CNTPCT_HI));
-
-	return ((uint64_t)hi << 32U) | lo;
-}
-
-static void arm_timer_mem_write_cval(mm_reg_t base, uint64_t cval)
-{
-	arm_timer_mem_write(base, CNTP_CVAL_LO, (uint32_t)cval);
-	arm_timer_mem_write(base, CNTP_CVAL_HI, (uint32_t)(cval >> 32U));
-}
-
-static uint64_t arm_timer_mem_read_cval(mm_reg_t base)
-{
-	uint32_t hi = arm_timer_mem_read(base, CNTP_CVAL_HI);
-	uint32_t lo = arm_timer_mem_read(base, CNTP_CVAL_LO);
-
-	return ((uint64_t)hi << 32U) | lo;
-}
-
 static void arm_timer_mem_disarm(mm_reg_t base)
 {
-	arm_timer_mem_write(base, CNTP_CTL, CNTP_CTL_IMASK);
+	sys_write32(ARM_TIMER_MEM_CNTP_CTL_IMASK, base + ARM_TIMER_MEM_CNTP_CTL);
 }
 
 static void arm_timer_mem_alarm_drop(struct arm_timer_mem_data *data)
@@ -130,22 +76,6 @@ static uint64_t arm_timer_mem_frame_ticks(const struct arm_timer_mem_data *data,
 	return hw - data->start_offset;
 }
 
-static int arm_timer_mem_request_access(mm_reg_t ctl, uint8_t frame)
-{
-	uint32_t off = CNTACR0 + (4U * frame);
-	uint32_t cntacr;
-
-	cntacr = arm_timer_mem_read(ctl, off);
-	arm_timer_mem_write(ctl, off, cntacr | CNTACR_PHYS);
-	cntacr = arm_timer_mem_read(ctl, off);
-	if ((cntacr & (CNTACR_RPCT | CNTACR_RWPT)) != (CNTACR_RPCT | CNTACR_RWPT)) {
-		LOG_ERR("CNTACR%u physical access not granted (0x%x)", frame, cntacr);
-		return -EACCES;
-	}
-
-	return 0;
-}
-
 static int arm_timer_mem_start(const struct device *dev)
 {
 	struct arm_timer_mem_data *data = dev->data;
@@ -158,7 +88,7 @@ static int arm_timer_mem_start(const struct device *dev)
 		return 0;
 	}
 
-	data->start_offset = arm_timer_mem_read_cntpct(DEVICE_MMIO_NAMED_GET(dev, base));
+	data->start_offset = arm_timer_mem_frame_count(DEVICE_MMIO_NAMED_GET(dev, base));
 	data->started = true;
 
 	k_spin_unlock(&data->lock, key);
@@ -207,7 +137,7 @@ static uint64_t arm_timer_mem_get_ticks(const struct device *dev)
 		return 0ULL;
 	}
 
-	return arm_timer_mem_frame_ticks(data, arm_timer_mem_read_cntpct(base));
+	return arm_timer_mem_frame_ticks(data, arm_timer_mem_frame_count(base));
 }
 
 static int arm_timer_mem_get_value(const struct device *dev, uint32_t *ticks)
@@ -253,8 +183,8 @@ static void arm_timer_mem_alarm_start(const struct device *dev, uint64_t target6
 	if (late && !irq_on_late) {
 		arm_timer_mem_alarm_drop(data);
 	} else {
-		arm_timer_mem_write_cval(base, target64 + data->start_offset);
-		arm_timer_mem_write(base, CNTP_CTL, CNTP_CTL_ENABLE);
+		arm_timer_mem_frame_set_cval(base, target64 + data->start_offset);
+		sys_write32(ARM_TIMER_MEM_CNTP_CTL_ENABLE, base + ARM_TIMER_MEM_CNTP_CTL);
 
 		/*
 		 * Latch a late alarm. late_pending is clear for a stale
@@ -296,7 +226,7 @@ static int arm_timer_mem_set_alarm(const struct device *dev, uint8_t chan_id,
 	}
 
 	now64 = arm_timer_mem_frame_ticks(data,
-				      arm_timer_mem_read_cntpct(DEVICE_MMIO_NAMED_GET(dev, base)));
+				      arm_timer_mem_frame_count(DEVICE_MMIO_NAMED_GET(dev, base)));
 
 	if (absolute) {
 		irq_on_late = (flags & COUNTER_ALARM_CFG_EXPIRE_WHEN_LATE) != 0U;
@@ -329,7 +259,7 @@ static int arm_timer_mem_set_alarm(const struct device *dev, uint8_t chan_id,
 		 * Read the count again. Within one tick of the target
 		 * the alarm is late.
 		 */
-		now64 = arm_timer_mem_frame_ticks(data, arm_timer_mem_read_cntpct(
+		now64 = arm_timer_mem_frame_ticks(data, arm_timer_mem_frame_count(
 							  DEVICE_MMIO_NAMED_GET(dev, base)));
 		late = (now64 + 1ULL) >= target64;
 	}
@@ -376,7 +306,7 @@ static int arm_timer_mem_set_alarm_64(const struct device *dev, uint8_t chan_id,
 	}
 
 	now64 = arm_timer_mem_frame_ticks(data,
-				      arm_timer_mem_read_cntpct(DEVICE_MMIO_NAMED_GET(dev, base)));
+				      arm_timer_mem_frame_count(DEVICE_MMIO_NAMED_GET(dev, base)));
 
 	if (absolute) {
 		irq_on_late = (flags & COUNTER_ALARM_CFG_EXPIRE_WHEN_LATE) != 0U;
@@ -398,7 +328,7 @@ static int arm_timer_mem_set_alarm_64(const struct device *dev, uint8_t chan_id,
 	 * wrap. It is late whatever the guard period.
 	 */
 	now64 = arm_timer_mem_frame_ticks(data,
-				      arm_timer_mem_read_cntpct(DEVICE_MMIO_NAMED_GET(dev, base)));
+				      arm_timer_mem_frame_count(DEVICE_MMIO_NAMED_GET(dev, base)));
 	late = (now64 + 1ULL) >= target64;
 
 	arm_timer_mem_alarm_start(dev, target64, late, irq_on_late);
@@ -452,15 +382,15 @@ static int arm_timer_mem_set_top_value_64(const struct device *dev,
 /* ISTATUS is UNKNOWN while ENABLE is clear. Both bits mean the compare is due. */
 static bool arm_timer_mem_compare_due(uint32_t ctl)
 {
-	return (ctl & (CNTP_CTL_ENABLE | CNTP_CTL_ISTATUS)) ==
-	       (CNTP_CTL_ENABLE | CNTP_CTL_ISTATUS);
+	return (ctl & (ARM_TIMER_MEM_CNTP_CTL_ENABLE | ARM_TIMER_MEM_CNTP_CTL_ISTATUS)) ==
+	       (ARM_TIMER_MEM_CNTP_CTL_ENABLE | ARM_TIMER_MEM_CNTP_CTL_ISTATUS);
 }
 
 static uint32_t arm_timer_mem_get_pending_int(const struct device *dev)
 {
 	mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
 
-	return arm_timer_mem_compare_due(arm_timer_mem_read(base, CNTP_CTL)) ? 1U : 0U;
+	return arm_timer_mem_compare_due(sys_read32(base + ARM_TIMER_MEM_CNTP_CTL)) ? 1U : 0U;
 }
 
 static uint32_t arm_timer_mem_get_top_value(const struct device *dev)
@@ -515,7 +445,7 @@ static int arm_timer_mem_freq_store(const struct device *dev)
 	 * CNTFRQ is the frame's copy of the system counter frequency. When it
 	 * reads zero, the system counter's clock-frequency or clock has the rate.
 	 */
-	rate = arm_timer_mem_read(DEVICE_MMIO_NAMED_GET(dev, base), CNTFRQ);
+	rate = sys_read32(DEVICE_MMIO_NAMED_GET(dev, base) + ARM_TIMER_MEM_CNTFRQ);
 	if (rate == 0U) {
 		rate = DT_PROP_OR(SYSCNT_NODE, clock_frequency, 0);
 	}
@@ -568,7 +498,7 @@ static void arm_timer_mem_isr(const struct device *dev)
 	 * due. late_pending is a late alarm latched in the controller.
 	 * A stale interrupt has neither, and is ignored.
 	 */
-	ctl = arm_timer_mem_read(base, CNTP_CTL);
+	ctl = sys_read32(base + ARM_TIMER_MEM_CNTP_CTL);
 	if (!data->alarm_active ||
 	    (!arm_timer_mem_compare_due(ctl) && !data->late_pending)) {
 		k_spin_unlock(&data->lock, key);
@@ -576,7 +506,7 @@ static void arm_timer_mem_isr(const struct device *dev)
 	}
 
 	arm_timer_mem_disarm(base);
-	ticks = arm_timer_mem_frame_ticks(data, arm_timer_mem_read_cval(base));
+	ticks = arm_timer_mem_frame_ticks(data, arm_timer_mem_frame_cval(base));
 
 	cb = data->callback;
 #ifdef CONFIG_COUNTER_64BITS_TICKS
@@ -609,9 +539,13 @@ static int arm_timer_mem_init(const struct device *dev)
 	/* Without CNTCTLBase, the system has already granted access to the frame. */
 	if (cfg->has_ctl) {
 		DEVICE_MMIO_NAMED_MAP(dev, ctl, K_MEM_CACHE_NONE);
-		err = arm_timer_mem_request_access(DEVICE_MMIO_NAMED_GET(dev, ctl), cfg->frame);
-		if (err != 0) {
-			return err;
+		uint32_t cntacr = arm_timer_mem_grant(DEVICE_MMIO_NAMED_GET(dev, ctl), cfg->frame);
+
+		if ((cntacr & (ARM_TIMER_MEM_CNTACR_RPCT | ARM_TIMER_MEM_CNTACR_RWPT)) !=
+		    (ARM_TIMER_MEM_CNTACR_RPCT | ARM_TIMER_MEM_CNTACR_RWPT)) {
+			LOG_ERR("CNTACR%u physical access not granted (0x%x)", cfg->frame,
+				cntacr);
+			return -EACCES;
 		}
 	}
 
