@@ -66,6 +66,7 @@ struct arm_timer_mem_config {
 	DEVICE_MMIO_NAMED_ROM(base);
 	DEVICE_MMIO_NAMED_ROM(ctl);
 	uint8_t frame;
+	bool has_ctl;
 	unsigned int irqn;
 	void (*irq_config)(void);
 };
@@ -604,11 +605,14 @@ static int arm_timer_mem_init(const struct device *dev)
 	int err;
 
 	DEVICE_MMIO_NAMED_MAP(dev, base, K_MEM_CACHE_NONE);
-	DEVICE_MMIO_NAMED_MAP(dev, ctl, K_MEM_CACHE_NONE);
 
-	err = arm_timer_mem_request_access(DEVICE_MMIO_NAMED_GET(dev, ctl), cfg->frame);
-	if (err != 0) {
-		return err;
+	/* Without CNTCTLBase, the system has already granted access to the frame. */
+	if (cfg->has_ctl) {
+		DEVICE_MMIO_NAMED_MAP(dev, ctl, K_MEM_CACHE_NONE);
+		err = arm_timer_mem_request_access(DEVICE_MMIO_NAMED_GET(dev, ctl), cfg->frame);
+		if (err != 0) {
+			return err;
+		}
 	}
 
 	err = arm_timer_mem_freq_store(dev);
@@ -653,6 +657,10 @@ static DEVICE_API(counter, arm_timer_mem_api) = {
 		irq_enable(DT_INST_IRQN(n));					\
 	}									\
 										\
+	BUILD_ASSERT(!DT_REG_HAS_NAME(DT_INST_PARENT(n), ctl) ||		\
+		     DT_INST_NODE_HAS_PROP(n, frame_number),			\
+		     "a frame of a block with CNTCTLBase needs frame-number");	\
+										\
 	static struct arm_timer_mem_data arm_timer_mem_data_##n;		\
 										\
 	static const struct arm_timer_mem_config arm_timer_mem_config_##n = {	\
@@ -664,8 +672,11 @@ static DEVICE_API(counter, arm_timer_mem_api) = {
 			.channels = 1U,						\
 		},								\
 		DEVICE_MMIO_NAMED_ROM_INIT(base, DT_DRV_INST(n)),		\
-		DEVICE_MMIO_NAMED_ROM_INIT_BY_NAME(ctl, DT_INST_PARENT(n)),	\
-		.frame = DT_INST_PROP(n, frame_number),				\
+		COND_CODE_1(DT_REG_HAS_NAME(DT_INST_PARENT(n), ctl),		\
+			(DEVICE_MMIO_NAMED_ROM_INIT_BY_NAME(ctl, DT_INST_PARENT(n)),), \
+			(.ctl = {0},))						\
+		.frame = DT_INST_PROP_OR(n, frame_number, 0),			\
+		.has_ctl = DT_REG_HAS_NAME(DT_INST_PARENT(n), ctl),		\
 		.irqn = DT_INST_IRQN(n),					\
 		.irq_config = arm_timer_mem_irq_config_##n,			\
 	};									\

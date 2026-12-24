@@ -20,9 +20,9 @@ properties:
 
   frame-number:
     type: int
-    required: true
     min: 0
     max: 7
     description: |
       Frame index n. CNTACRn in CNTCTLBase is the access-control
       register for this frame. The block has frames 0 through 7.
+      Required when the block has CNTCTLBase.

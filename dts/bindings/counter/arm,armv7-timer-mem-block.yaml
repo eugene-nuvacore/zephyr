@@ -8,6 +8,10 @@ description: |
   CNTControlBase, is its own arm,armv7-system-counter node. The count is
   read from a timer frame.
 
+  Some systems have frames and no CNTCTLBase, with frame access set by
+  the system instead: such a block has no reg, and its frames need no
+  frame-number.
+
   Linux arm,armv7-timer-mem is CNTCTLBase alone, and its frames have
   no compatible. This compatible is the block, so each frame is its
   own node. The frame compatible is Zephyr-only. A frame interrupt
@@ -18,11 +22,7 @@ compatible: "arm,armv7-timer-mem-block"
 include: base.yaml
 
 properties:
-  reg:
-    required: true
-
   reg-names:
-    required: true
     description: |
       "ctl" is CNTCTLBase.
 
