@@ -25,6 +25,14 @@ LOG_MODULE_REGISTER(counter_arm_timer_mem, CONFIG_COUNTER_LOG_LEVEL);
 	COND_CODE_1(DT_PHA_HAS_CELL(SYSCNT_NODE, clocks, clkid),			\
 		    ((clock_control_subsys_t)DT_CLOCKS_CELL(SYSCNT_NODE, clkid)), (NULL))
 
+/* The frame chosen as zephyr,system-timer belongs to drivers/timer. */
+#define ARM_TIMER_MEM_IS_SYSTEM_TIMER(n)						\
+	COND_CODE_1(DT_HAS_CHOSEN(zephyr_system_timer),					\
+		    (DT_SAME_NODE(DT_DRV_INST(n), DT_CHOSEN(zephyr_system_timer))), (0))
+#define ARM_TIMER_MEM_COUNT_USABLE(n) + !ARM_TIMER_MEM_IS_SYSTEM_TIMER(n)
+
+#if (0 DT_INST_FOREACH_STATUS_OKAY(ARM_TIMER_MEM_COUNT_USABLE)) > 0
+
 #define DEV_CFG(dev)		((const struct arm_timer_mem_config *)(dev)->config)
 #define DEV_DATA(dev)		((struct arm_timer_mem_data *)(dev)->data)
 
@@ -588,7 +596,7 @@ static DEVICE_API(counter, arm_timer_mem_api) = {
 #endif
 };
 
-#define ARM_TIMER_MEM_INIT(n)							\
+#define ARM_TIMER_MEM_DEFINE(n)							\
 	static void arm_timer_mem_irq_config_##n(void)				\
 	{									\
 		IRQ_CONNECT(DT_INST_IRQN(n), DT_INST_IRQ(n, priority),		\
@@ -630,4 +638,9 @@ static DEVICE_API(counter, arm_timer_mem_api) = {
 			      CONFIG_COUNTER_INIT_PRIORITY,			\
 			      &arm_timer_mem_api);
 
+#define ARM_TIMER_MEM_INIT(n)							\
+	COND_CODE_0(ARM_TIMER_MEM_IS_SYSTEM_TIMER(n), (ARM_TIMER_MEM_DEFINE(n)), ())
+
 DT_INST_FOREACH_STATUS_OKAY(ARM_TIMER_MEM_INIT)
+
+#endif /* a frame that is not the system timer */
