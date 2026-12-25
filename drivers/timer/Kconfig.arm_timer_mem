@@ -12,3 +12,21 @@ config ARM_TIMER_MEM_ATOMIC64
 	  access each. Otherwise they take two 32-bit accesses, and a count read
 	  takes three or more. Many 32-bit cores, including Armv8-M, split
 	  64-bit accesses in two.
+
+DT_CHOSEN_ZEPHYR_SYSTEM_TIMER := zephyr,system-timer
+DT_CHOSEN_ZEPHYR_SYSTEM_TIMER_PATH := $(dt_chosen_path,$(DT_CHOSEN_ZEPHYR_SYSTEM_TIMER))
+
+config ARM_TIMER_MEM_TIMER
+	bool "Arm generic timer frame as the system timer"
+	default y
+	depends on $(dt_chosen_enabled,$(DT_CHOSEN_ZEPHYR_SYSTEM_TIMER))
+	depends on $(dt_node_has_compat,$(DT_CHOSEN_ZEPHYR_SYSTEM_TIMER_PATH),$(DT_COMPAT_ARM_ARMV7_TIMER_MEM_FRAME))
+	depends on !SMP
+	select TICKLESS_CAPABLE
+	select TIMER_HAS_64BIT_CYCLE_COUNTER
+	select TIMER_READS_ITS_FREQUENCY_AT_RUNTIME
+	help
+	  Use the memory-mapped timer frame chosen as zephyr,system-timer as
+	  the system timer, in place of the CPU's own (e.g. SysTick), whose
+	  devicetree node must be disabled. Its rate is the frame's CNTFRQ, or
+	  the system counter's clock-frequency when CNTFRQ reads 0.
